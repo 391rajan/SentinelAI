@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+torch
+redis
+numpy
+requests
+scikit-learn
+httpx

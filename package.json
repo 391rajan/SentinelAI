@@ -1,0 +1,26 @@
+{
+  "name": "sentinel-traffic-analyzer",
+  "version": "1.0.0",
+  "description": "AI-powered server anomaly detection system with real-time traffic analysis",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "nodemon server.js",
+    "simulate": "node scripts/trafficSimulator.js",
+    "simulate:aggressive": "node scripts/trafficSimulator.js --aggressive"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "ioredis": "^5.4.2",
+    "socket.io": "^4.8.1",
+    "uuid": "^11.1.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.9"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC"
+}
