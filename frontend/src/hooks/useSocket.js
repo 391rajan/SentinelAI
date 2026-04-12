@@ -1,26 +1,32 @@
 import { useState, useEffect } from 'react';
 import { io } from 'socket.io-client';
+import { getToken, clearToken } from '../context/AuthContext';
 
-const URL = 'http://localhost:3000';
+const SOCKET_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:3000';
 
 export function useSocket() {
   const [isConnected, setIsConnected] = useState(false);
   const [metrics, setMetrics] = useState({
     totalRequests: 0,
-    anomalyCount: 0,
-    blockedIPs: 0,
-    avgError: 0
+    anomalyCount:  0,
+    blockedIPs:    0,
+    avgError:      0,
+  });
+
+  const [modelStatus, setModelStatus] = useState({
+    threshold:     null,
+    retrainCycles: 0,
+    lastRetrainAt: null,
   });
 
   const [chartData, setChartData] = useState(() => {
-    // Generate 60 mock points
-    const now = new Date();
+    const now  = new Date();
     const data = [];
     for (let i = 59; i >= 0; i--) {
-      const time = new Date(now.getTime() - i * 1000);
+      const t = new Date(now.getTime() - i * 1000);
       data.push({
-        time: time.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-        value: 0.05 + Math.random() * 0.4 
+        time:  t.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        value: 0.05 + Math.random() * 0.4,
       });
     }
     return data;
@@ -29,75 +35,90 @@ export function useSocket() {
   const [anomalyFeed, setAnomalyFeed] = useState([]);
 
   useEffect(() => {
-    const socket = io(URL);
+    // Pass the current JWT in the Socket.io handshake
+    const socket = io(SOCKET_URL, {
+      auth: { token: getToken() },
+    });
 
     socket.on('connect', () => setIsConnected(true));
     socket.on('disconnect', () => setIsConnected(false));
 
+    // Auth failure → force logout + redirect
+    socket.on('connect_error', (err) => {
+      if (
+        err.message === 'Authentication required' ||
+        err.message === 'Invalid token'
+      ) {
+        clearToken();
+        window.location.href = '/login';
+      }
+    });
+
     socket.on('traffic_update', (data) => {
-      // Normal traffic
       const now = new Date();
-      setChartData(prev => {
-        const next = [...prev.slice(1), { 
-          time: now.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-          value: data.errorScore || (0.05 + Math.random() * 0.4)
+      setChartData((prev) => {
+        const next = [...prev.slice(1), {
+          time:  now.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          value: data.errorScore || (0.05 + Math.random() * 0.4),
         }];
         return next;
       });
-      setMetrics(prev => ({ ...prev, totalRequests: prev.totalRequests + 1 }));
+      setMetrics((prev) => ({ ...prev, totalRequests: prev.totalRequests + 1 }));
     });
 
     socket.on('anomaly_detected', (data) => {
-      // Server sends: { ip, reconstruction_error, endpoint, detected_at }
-      const now = new Date();
-      // Map snake_case from server → local variable
+      const now      = new Date();
       const newScore = data.reconstruction_error ?? data.reconstructionError ?? data.errorScore ?? (0.7 + Math.random() * 0.25);
-      
-      setChartData(prev => {
-        const next = [...prev.slice(1), { 
-          time: now.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-          value: newScore
+
+      setChartData((prev) => {
+        const next = [...prev.slice(1), {
+          time:  now.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          value: newScore,
         }];
         return next;
       });
 
-      setMetrics(prev => ({ 
-        ...prev, 
+      setMetrics((prev) => ({
+        ...prev,
         totalRequests: prev.totalRequests + 1,
-        anomalyCount: prev.anomalyCount + 1,
-        // avgError is recalculated from chartData in the second useEffect
+        anomalyCount:  prev.anomalyCount + 1,
       }));
 
-      const newAnomaly = {
-        id: data.id || `${data.ip}-${Date.now()}`,
-        ip: data.ip || 'Unknown IP',
-        endpoint: data.endpoint || '/unknown',
+      setAnomalyFeed((prev) => [{
+        id:         data.id || `${data.ip}-${Date.now()}`,
+        ip:         data.ip || 'Unknown IP',
+        endpoint:   data.endpoint || '/unknown',
         errorScore: newScore,
-        timestamp: data.detected_at || now.toISOString(),
-      };
-
-      setAnomalyFeed(prev => [newAnomaly, ...prev].slice(0, 20));
+        timestamp:  data.detected_at || now.toISOString(),
+      }, ...prev].slice(0, 20));
     });
 
-    return () => {
-      socket.disconnect();
-    };
+    // Online-learning retrain notification
+    socket.on('model_updated', (data) => {
+      setModelStatus({
+        threshold:     data.new_threshold,
+        retrainCycles: data.cycle,
+        lastRetrainAt: data.retrained_at,
+      });
+    });
+
+    return () => { socket.disconnect(); };
   }, []);
 
-  // Recalculate average error whenever chart data updates
+  // Recalculate rolling average error
   useEffect(() => {
     if (chartData.length > 0) {
-      const sum = chartData.reduce((acc, curr) => acc + curr.value, 0);
-      setMetrics(prev => ({
+      const sum = chartData.reduce((acc, c) => acc + c.value, 0);
+      setMetrics((prev) => ({
         ...prev,
-        avgError: (sum / chartData.length).toFixed(2)
+        avgError: (sum / chartData.length).toFixed(2),
       }));
     }
   }, [chartData]);
 
   const blockIp = () => {
-    setMetrics(prev => ({ ...prev, blockedIPs: prev.blockedIPs + 1 }));
+    setMetrics((prev) => ({ ...prev, blockedIPs: prev.blockedIPs + 1 }));
   };
 
-  return { isConnected, chartData, metrics, anomalyFeed, setMetrics, blockIp };
+  return { isConnected, chartData, metrics, anomalyFeed, modelStatus, setMetrics, blockIp };
 }
