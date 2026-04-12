@@ -1,0 +1,8 @@
+node_modules
+frontend
+ai-engine
+.env
+.git
+*.log
+*.md
+test-auth.js

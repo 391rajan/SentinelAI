@@ -1,0 +1,135 @@
+
+networks:
+  sentinel-network:
+    driver: bridge
+
+volumes:
+  redis-data:
+  model-weights:
+
+services:
+
+  # ── Redis 7 ─────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: sentinel-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    networks:
+      - sentinel-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Node.js/Express Backend ─────────────────────────────────
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: sentinel-backend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_CHANNEL=traffic_logs
+      - JWT_SECRET=${JWT_SECRET}
+      - JWT_EXPIRY=8h
+      - AI_ENGINE_TOKEN=${AI_ENGINE_TOKEN}
+      - CORS_ORIGIN=http://localhost
+      - LOGIN_RATE_LIMIT_MAX=10
+      - LOGIN_RATE_LIMIT_WINDOW_MS=900000
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - sentinel-network
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 3
+
+  # ── Python/FastAPI AI Engine ────────────────────────────────
+  ai-engine:
+    build:
+      context: ./ai-engine
+      dockerfile: Dockerfile
+    container_name: sentinel-ai
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_CHANNEL=traffic_logs
+      - ANOMALY_WEBHOOK=http://backend:3000/anomaly-alert
+      - RETRAIN_WEBHOOK=http://backend:3000/model-retrained
+      - AI_ENGINE_TOKEN=${AI_ENGINE_TOKEN}
+      - WEIGHTS_PATH=/app/weights/autoencoder.pth
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - model-weights:/app/weights
+    depends_on:
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    networks:
+      - sentinel-network
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 15s
+      start_period: 60s
+      retries: 5
+
+  # ── React Frontend (Nginx) ─────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        - VITE_BACKEND_URL=http://localhost:3000
+    container_name: sentinel-frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - sentinel-network
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:80"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ── Traffic Simulator (on-demand profile) ───────────────────
+  simulator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: sentinel-simulator
+    command: node scripts/trafficSimulator.js
+    environment:
+      - API_URL=http://backend:3000
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - sentinel-network
+    profiles:
+      - simulate
+    restart: "no"
